@@ -1,23 +1,21 @@
 class McpPacemaker < Formula
   desc "Local MCP process supervisor and transport bridge"
   homepage "https://github.com/girishkvs/mcp-pacemaker"
-  url "https://registry.npmjs.org/mcp-pacemaker/-/mcp-pacemaker-2.0.2.tgz"
-  sha256 "b4360d457d1371c2e4ef8afbc4dc253639f7a528756fc07a073d807b0d05e55a"
+  url "https://registry.npmjs.org/mcp-pacemaker/-/mcp-pacemaker-2.1.2.tgz"
+  sha256 "e76c553b01b96e3b1576f6b8029a753143038179e567b931f8a212710bef0bb1"
   license "MIT"
+
+  livecheck do
+    url :stable
+    strategy :npm
+  end
 
   depends_on "node@24"
 
-  resource "dependency-lock" do
-    url "https://raw.githubusercontent.com/girishkvs/mcp-pacemaker/a9fd5be23a50d4f3e3b787b678a8e85bdfb45fa2/package-lock.json"
-    sha256 "62f92175cd124818678166381c0acd0376cb9dedb2278d39eb4e4033368e2500"
-  end
-
   def install
     libexec.install Dir["*"]
-    resource("dependency-lock").stage do
-      libexec.install "package-lock.json"
-    end
     cd libexec do
+      cp "bin/dependency-lock.json", "package-lock.json"
       args = std_npm_args(prefix: false)
       ENV.prepend_path "PATH", formula_opt_bin("node@24")
       system "npm", "--version"

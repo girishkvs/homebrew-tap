@@ -1,0 +1,149 @@
+name: bump formula
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bump-formula
+  cancel-in-progress: false
+
+env:
+  FORMULA: girishkvs/tap/mcp-pacemaker
+  SOURCE_REPOSITORY: https://github.com/girishkvs/mcp-pacemaker
+  PROVENANCE_WAIT_HOURS: 24
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.gate.outputs.version }}
+      sha: ${{ steps.commit.outputs.sha }}
+    steps:
+      - name: Set up Homebrew and tap this repository
+        uses: Homebrew/actions/setup-homebrew@main
+        with:
+          token: ${{ github.token }}
+
+      # livecheck reads npm's `latest` tag only, so the `legacy` 1.x line is never picked,
+      # and `outdated` is true only when that release is newer than the formula.
+      - name: Detect a newer npm release
+        id: detect
+        run: |
+          brew livecheck --json "$FORMULA" > "$RUNNER_TEMP/livecheck.json"
+          cat "$RUNNER_TEMP/livecheck.json"
+          outdated="$(jq -r '.[0].version.outdated' "$RUNNER_TEMP/livecheck.json")"
+          latest="$(jq -r '.[0].version.latest // empty' "$RUNNER_TEMP/livecheck.json")"
+          if [ -z "$latest" ]; then
+            echo "::error::livecheck returned no npm version."
+            exit 1
+          fi
+          if [ "$outdated" != "true" ]; then
+            echo "The formula is on the latest npm release."
+            exit 0
+          fi
+          if ! [[ "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Unexpected npm version '$latest'."
+            exit 1
+          fi
+          if git ls-remote --exit-code --heads origin "bump/$latest" > /dev/null; then
+            echo "::notice::bump/$latest exists from an earlier run. Delete that branch to retry."
+            echo "bump/$latest exists from an earlier run. Delete that branch to retry." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "candidate=$latest" >> "$GITHUB_OUTPUT"
+
+      # While deps.dev shows no provenance, each run waits and says so in its summary.
+      # After PROVENANCE_WAIT_HOURS the run fails, so a release without provenance gets noticed.
+      - name: Require verified npm provenance from the source repository
+        id: gate
+        if: steps.detect.outputs.candidate != ''
+        env:
+          VERSION: ${{ steps.detect.outputs.candidate }}
+        run: |
+          provenances="[]"
+          url="https://api.deps.dev/v3/systems/npm/packages/mcp-pacemaker/versions/$VERSION"
+          if curl -fsSL "$url" -o "$RUNNER_TEMP/deps-dev.json"; then
+            provenances="$(jq -c '.slsaProvenances // []' "$RUNNER_TEMP/deps-dev.json")"
+          fi
+          echo "$provenances"
+          if [ "$provenances" = "[]" ]; then
+            published_at="$(curl -fsSL https://registry.npmjs.org/mcp-pacemaker | jq -r --arg v "$VERSION" '.time[$v] // empty')"
+            if [ -z "$published_at" ]; then
+              echo "::error::npm has no publish time for $VERSION."
+              exit 1
+            fi
+            published="$(date -u -d "$published_at" +%s)"
+            now="$(date -u +%s)"
+            age_hours=$(( (now - published) / 3600 ))
+            message="$VERSION was published ${age_hours}h ago and deps.dev shows no provenance for it yet."
+            echo "$message" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$age_hours" -ge "$PROVENANCE_WAIT_HOURS" ]; then
+              echo "::error::$message Check that release before the tap moves to it."
+              exit 1
+            fi
+            echo "::notice::$message The next run tries again."
+            exit 0
+          fi
+          verified="$(jq --arg repo "$SOURCE_REPOSITORY" '[.[] | select(.verified == true and .sourceRepository == $repo)] | length' <<< "$provenances")"
+          if [ "$verified" -lt 1 ]; then
+            echo "::error::$VERSION has no verified npm provenance from $SOURCE_REPOSITORY."
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Write the new version to the formula
+        if: steps.gate.outputs.version != ''
+        env:
+          VERSION: ${{ steps.gate.outputs.version }}
+        run: brew bump-formula-pr --write-only --no-audit --version "$VERSION" "$FORMULA"
+
+      - name: Commit to bump/<version>
+        id: commit
+        if: steps.gate.outputs.version != ''
+        env:
+          VERSION: ${{ steps.gate.outputs.version }}
+        run: |
+          git switch --create "bump/$VERSION"
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit --all --message "Update mcp-pacemaker to $VERSION"
+          git push origin "bump/$VERSION"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  # Jobs that call a reusable workflow can't set timeout-minutes; test.yml sets it on its own job.
+  test:
+    needs: bump
+    if: needs.bump.outputs.sha != ''
+    uses: ./.github/workflows/test.yml
+    with:
+      ref: ${{ needs.bump.outputs.sha }}
+
+  publish:
+    needs: [bump, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v7
+        with:
+          ref: main
+
+      # A plain push only moves main forward, so it fails instead of overwriting newer commits.
+      - name: Fast-forward main to the tested commit
+        env:
+          SHA: ${{ needs.bump.outputs.sha }}
+          VERSION: ${{ needs.bump.outputs.version }}
+        run: |
+          git fetch --no-tags origin "bump/$VERSION"
+          git push origin "$SHA:refs/heads/main"
+          git push origin --delete "bump/$VERSION"

@@ -1,0 +1,63 @@
+name: brew test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to test instead of the triggering commit
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Set up Homebrew and tap this repository
+        uses: Homebrew/actions/setup-homebrew@main
+        with:
+          token: ${{ github.token }}
+
+      - name: Check out the requested commit in the tap
+        if: inputs.ref != ''
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          tap_dir="$(brew --repository girishkvs/tap)"
+          git -C "$tap_dir" fetch --no-tags origin "$REF"
+          git -C "$tap_dir" checkout --force --detach FETCH_HEAD
+
+      - name: Show the tap under test
+        run: |
+          brew --version
+          brew tap-info girishkvs/tap
+          git -C "$(brew --repository girishkvs/tap)" log -1 --oneline
+
+      - name: Style and audit (reported, not blocking)
+        continue-on-error: true
+        run: |
+          brew style girishkvs/tap
+          brew audit --strict --online girishkvs/tap/mcp-pacemaker
+
+      - name: Install
+        run: brew install --verbose girishkvs/tap/mcp-pacemaker
+
+      - name: Test
+        run: |
+          mcp-pacemaker --version
+          brew test --verbose girishkvs/tap/mcp-pacemaker
+
+      - name: Remove
+        run: brew uninstall girishkvs/tap/mcp-pacemaker
