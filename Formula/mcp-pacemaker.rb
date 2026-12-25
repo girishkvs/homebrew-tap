@@ -1,8 +1,8 @@
 class McpPacemaker < Formula
   desc "Local MCP process supervisor and transport bridge"
   homepage "https://github.com/girishkvs/mcp-pacemaker"
-  url "https://registry.npmjs.org/mcp-pacemaker/-/mcp-pacemaker-2.1.2.tgz"
-  sha256 "e76c553b01b96e3b1576f6b8029a753143038179e567b931f8a212710bef0bb1"
+  url "https://registry.npmjs.org/mcp-pacemaker/-/mcp-pacemaker-2.1.3.tgz"
+  sha256 "340f1e9efcef1a93f2a69e9dfa6243e562afba5d92ac6f87bc3e1fc8d3dc7558"
   license "MIT"
 
   livecheck do
